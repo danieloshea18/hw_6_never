@@ -18,12 +18,17 @@ Entities
 
 from django.db import models
 from django.contrib.auth.models import User
+from django.utils import timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from PIL import Image
+from pyzbar.pyzbar import decode as zbar_decode
 import logging
 import string
 import random
 
 logger = logging.getLogger(__name__)
-
+chicago = ZoneInfo("America/Chicago")
 
 # ---------------------------------------------------------------------------
 # User profiles
@@ -65,6 +70,8 @@ class Course(models.Model):
 
     def meets_on_day(self, weekday_int):
         """Return True if the course meets on the given weekday (0=Mon)."""
+        if not 0 <= weekday_int <= 4:
+            return False
         return [self.day_mon, self.day_tue, self.day_wed,
                 self.day_thu, self.day_fri][weekday_int]
 
@@ -139,3 +146,42 @@ def is_student(user):
     """Return True if the user has a StudentProfile."""
     return hasattr(user, 'student_profile')
 
+def getUploadsForCourse(course):
+    """Retrieves all valid QRCodeUpload objects related to a specific course"""
+    try:
+        course_object = Course.objects.get(name=course)
+    except Course.DoesNotExist:
+        return []
+    
+    uploads = (QRCodeUpload.objects.filter(lecture__course=course_object).select_related('student'))
+    valid_uploads = []
+    for upload in uploads:
+        local_zone = upload.uploaded_at.astimezone(chicago)
+        if not course_object.meets_on_day(local_zone.weekday()):
+            continue
+        if course_object.start_time is None or course_object.end_time is None:
+            continue
+        if course_object.start_time <= local_zone.time() <= course_object.end_time:
+            valid_uploads.append(upload)
+    return valid_uploads
+
+def decodeQR(image):
+    """Decodes a QR code from an image file returning the QR code's text if possible"""
+    try:
+        pil_image = Image.open(image)
+        codes = zbar_decode(pil_image)
+    except Exception:
+        logger.exception("decodeQR failed")
+        return None
+    finally:
+        try:
+            image.seek(0)
+        except Exception:
+            pass
+    for code in codes:
+        if code.type == 'QRCODE':
+            try:
+                return code.data.decode('utf-8')
+            except UnicodeDecodeError:
+                return None
+    return None

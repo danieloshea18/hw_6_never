@@ -17,7 +17,8 @@ import json
 import io
 
 from .models import (InstructorProfile, StudentProfile, Course, Enrollment,
-                     Lecture, QRCodeUpload, is_instructor, is_student)
+                     Lecture, QRCodeUpload, is_instructor, is_student, getUploadsForCourse, 
+                     chicago, decodeQR)
 
 CDT = zoneinfo.ZoneInfo("America/Chicago")
 
@@ -181,6 +182,8 @@ def createLecture(request):
 
     kwargs = {'course': course}
     if qrdata:
+        if Lecture.objects.filter(qr_code_data=qrdata).exists():
+            return HttpResponse("Error: QR data is already in use", status=400)
         kwargs['qr_code_data'] = qrdata
 
     lecture = Lecture.objects.create(**kwargs)
@@ -200,21 +203,23 @@ def createQRCodeUpload(request):
     if not image_file:
         return HttpResponse("Error: no image uploaded", status=400)
 
-    decoded_data = ''
+    decoded_data = decodeQR(image_file)
     
-    #######
-    # Here we will eventually decode the QR code, compare to 
-    # the lecture code, and reject if they don't match. 
-    #######
+    lecture = None
+    if decoded_data is not None:
+        lecture = Lecture.objects.filter(qr_code_data=decoded_data).first()
     
     QRCodeUpload.objects.create(
         student=request.user,
-        decoded_data=decoded_data,
-        is_valid=True,
-        # lecture=matched_lecture, # In HW7 we will have a value for this. 
-                                                    # In the mean time it will be NULL by default. 
-  )
-    return HttpResponse("Upload successful", status=200)
+        lecture=lecture,
+        image=image_file,
+        decoded_data=(decoded_data or '')[:256],
+        is_valid=lecture is not None,
+    )
+    
+    if lecture is None:
+        return JsonResponse({"error": "Invalid QR code"}, status=400)
+    return JsonResponse({"status": "ok"}, status=200)
 
 @csrf_exempt
 def dumpUploads(request):
@@ -226,4 +231,22 @@ def dumpUploads(request):
              'upload_time': str(u.uploaded_at)} for u in uploads]
     return JsonResponse(data, safe=False)
 
-
+def getUploads(request):
+    """Returns JSON list of valid QR code uploads for a course"""
+    if request.method != "GET":
+        return HttpResponse("Error: only GET is allowed", status=405)
+    if not request.user.is_authenticated or not is_instructor(request.user):
+        return HttpResponse("Unauthorized", status=401)
+    
+    course = request.GET.get('course')
+    if not course:
+        return JsonResponse({"error": "Missing course parameter"}, status=400)
+    
+    data = [
+        {
+            'username': u.student.username,
+            'upload_time': u.uploaded_at.astimezone(chicago).strftime("%Y-%m-%d %H:%M:%S")
+        } 
+        for u in getUploadsForCourse(course)
+    ]
+    return JsonResponse(data, safe=False) 
